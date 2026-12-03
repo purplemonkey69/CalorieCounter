@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Tracker">
+<link rel="manifest" href="manifest.json">
+<title>Daily Tracker</title>
+<style>
+:root{--bg:#f3f4f1;--card:#fff;--tx:#15181a;--mu:#6a7178;--bd:#e2e5e0;--ac:#1f6f5c;--track:#e6e9e4}
+@media(prefers-color-scheme:dark){:root{--bg:#101312;--card:#181c1b;--tx:#eef1ee;--mu:#98a19c;--bd:#262c2a;--ac:#4cb89d;--track:#262c2a}}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--tx);font:16px/1.4 -apple-system,system-ui,"Segoe UI",sans-serif;padding:calc(env(safe-area-inset-top) + 12px) 14px calc(84px + env(safe-area-inset-bottom));max-width:560px;margin:0 auto}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px;margin-bottom:10px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.mu,small{color:var(--mu)}
+.big{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+.big small{font-size:13px;font-weight:400}
+.huge{font-size:54px;font-weight:800;line-height:1.05;font-variant-numeric:tabular-nums}
+.score{text-align:center}
+.bar{position:relative;height:10px;background:var(--track);border-radius:6px;margin-top:10px;overflow:hidden}
+.bar i{display:block;height:100%;border-radius:6px;transition:width .25s,background .25s}
+.bar u{position:absolute;top:0;bottom:0;width:2px;background:var(--tx);opacity:.35}
+input{width:100%;font:inherit;color:var(--tx);background:var(--bg);border:1px solid var(--bd);border-radius:10px;padding:10px;margin-top:4px}
+label{display:block;font-size:13px;color:var(--mu)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}
+.b{font:inherit;font-weight:600;border:1px solid var(--bd);background:var(--card);color:var(--tx);border-radius:10px;padding:10px 16px;cursor:pointer}
+.pri{background:var(--ac);color:#fff;border-color:var(--ac);width:100%}
+.warn{width:100%;margin-top:4px}
+.x{background:none;border:0;color:var(--mu);font-size:20px;padding:0 6px;cursor:pointer}
+.water{margin-top:12px}
+.water .b{width:56px;font-size:22px}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--card);border-top:1px solid var(--bd);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;font:inherit;font-weight:600;background:none;border:0;color:var(--mu);padding:14px 0;cursor:pointer}
+nav button.on{color:var(--ac)}
+h2{margin:6px 2px 10px;font-size:20px}
+.log{font-size:14px;padding:8px 0;border-top:1px solid var(--bd)}
+</style>
+</head>
+<body>
+<div id="v"></div>
+<nav>
+<button data-t="today" onclick="go('today')">Today</button>
+<button data-t="history" onclick="go('history')">History</button>
+<button data-t="meals" onclick="go('meals')">Meals</button>
+<button data-t="goals" onclick="go('goals')">Goals</button>
+</nav>
+<script>
+// ---- Metrics & score weights (edit weights here; they should add up to 1) ----
+const M=[
+ {k:'cal',n:'Calories',u:'kcal',w:.70},
+ {k:'water',n:'Water',u:'cups',w:.15},
+ {k:'protein',n:'Protein',u:'g',w:.10},
+ {k:'sodium',n:'Sodium',u:'mg',w:.025},
+ {k:'potassium',n:'Potassium',u:'mg',w:.025}
+];
+const KEY='tracker_v1';
+const dk=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+const fresh=()=>({date:dk(),cal:0,water:0,protein:0,sodium:0,potassium:0,log:[]});
+let S,tab='today';
+try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){}
+if(!S)S={goals:{cal:2000,water:8,protein:150,sodium:2300,potassium:3400},day:fresh(),history:[]};
+S.meals=S.meals||[];
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
+ 
+// ---- Scoring & color ----
+const ratio=(v,g)=>g>0?v/g:0;
+// 0..1 score: climbs to 1 at the goal, then drops as you go over it
+const mscore=(v,g)=>{const r=ratio(v,g);return r<=1?r:Math.max(0,1-(r-1))};
+const total=(d,g)=>M.reduce((a,m)=>a+m.w*mscore(d[m.k],g[m.k]),0);
+// red -> yellow -> green (full green from 90% of goal), back to red by 120%
+const color=(v,g)=>{const r=ratio(v,g);const h=r<=1?Math.min(r/.9,1)*120:Math.max(0,120-(r-1)/.2*120);return `hsl(${h} 72% 40%)`};
+const f=n=>Math.round(n*10)/10;
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+ 
+// ---- Views ----
+function meter(m,v,extra=''){
+ const g=S.goals[m.k],c=color(v,g),pct=Math.min(ratio(v,g),1.5)/1.5*100;
+ return `<div class="card"><div class="row"><b>${m.n}</b><span class="big" style="color:${c}">${f(v)}<small> / ${g} ${m.u}</small></span></div>
+ <div class="bar"><i style="width:${pct}%;background:${c}"></i><u style="left:${100/1.5}%"></u></div>${extra}</div>`;
+}
+function todayView(){
+ const d=S.day,sc=total(d,S.goals);
+ let h=`<div class="card score"><div class="mu">Today's score</div><div class="huge" style="color:${color(sc,1)}">${Math.round(sc*100)}%</div></div>`;
+ M.forEach(m=>{
+  h+=meter(m,d[m.k],m.k==='water'?`<div class="row water"><button class="b" onclick="water(-1)">−</button><span class="mu">tap to log a cup</span><button class="b" onclick="water(1)">+</button></div>`:'');
+ });
+ h+=`<div class="card" id="addcard"><b>Add food</b>
+ <label style="margin-top:8px">Name (saved to Meals)<input id="fn" placeholder="e.g. Chicken wrap"></label>
+ <div class="grid">
+ <label>Calories<input id="fcal" type="number" inputmode="decimal" min="0"></label>
+ <label>Protein (g)<input id="fprotein" type="number" inputmode="decimal" min="0"></label>
+ <label>Sodium (mg)<input id="fsodium" type="number" inputmode="decimal" min="0"></label>
+ <label>Potassium (mg)<input id="fpotassium" type="number" inputmode="decimal" min="0"></label>
+ </div><button class="b pri" onclick="addFood()">Add</button></div>`;
+ if(d.log.length){
+  h+=`<div class="card"><b>Today's entries</b>`;
+  d.log.map((e,i)=>`<div class="log row"><span>${esc(e.n||'Food')}<br><small>${f(e.cal)} kcal · ${f(e.protein)}g P · ${f(e.sodium)}mg Na · ${f(e.potassium)}mg K</small></span><button class="x" onclick="delEntry(${i})" aria-label="Remove">×</button></div>`).reverse().forEach(x=>h+=x);
+  h+=`</div>`;
+ }
+ h+=`<button class="b warn" onclick="nextDay()">Start next day</button>`;
+ return h;
+}
+function historyView(){
+ let h=`<h2>History</h2>`;
+ if(!S.history.length)return h+`<div class="card mu">No finished days yet. Tap “Start next day” on the Today tab to save today’s totals here.</div>`;
+ S.history.forEach(e=>{
+  const dt=new Date(e.date+'T00:00').toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'});
+  h+=`<div class="card"><div class="row"><b>${dt}</b><span class="big" style="color:${color(e.score,1)}">${Math.round(e.score*100)}%</span></div>
+  <small>${M.map(m=>`${m.n} <span style="color:${color(e[m.k],e.goals[m.k])}">${f(e[m.k])}</span>/${e.goals[m.k]}`).join('<br>')}</small></div>`;
+ });
+ return h;
+}
+function sortedMeals(){return S.meals.sort((a,b)=>b.count-a.count||(b.last||0)-(a.last||0))}
+function mealsView(){
+ let h=`<h2>Recent Meals</h2>`;
+ const ms=sortedMeals();
+ if(!ms.length)return h+`<div class="card mu">Nothing saved yet. Give a food a name when you add it on the Today tab and it will show up here, most-used first.</div>`;
+ h+=`<p class="mu" style="margin:0 2px 10px">Tap a meal to fill the Add food form.</p>`;
+ ms.forEach((m,i)=>h+=`<div class="card row" style="cursor:pointer" onclick="useMeal(${i})"><span><b>${esc(m.n)}</b><br><small>${f(m.cal)} kcal · ${f(m.protein)}g P · ${f(m.sodium)}mg Na · ${f(m.potassium)}mg K</small></span><span class="row"><small>×${m.count}</small><button class="x" onclick="event.stopPropagation();delMeal(${i})" aria-label="Delete meal">×</button></span></div>`);
+ return h;
+}
+function goalsView(){
+ let h=`<h2>Goals</h2><div class="card">`;
+ M.forEach(m=>h+=`<label style="margin-bottom:10px">${m.n} (${m.u}) · ${Math.round(m.w*1000)/10}% of score<input type="number" inputmode="decimal" min="0" value="${S.goals[m.k]}" onchange="setGoal('${m.k}',this.value)"></label>`);
+ h+=`</div><div class="card"><b>Backup</b><p class="mu" style="margin:4px 0 10px">Safari can clear stored data if the app goes unused for weeks. Copy a backup now and then.</p>
+ <div class="grid"><button class="b" onclick="exportData()">Copy backup</button><button class="b" onclick="importData()">Restore backup</button></div></div>`;
+ return h;
+}
+function render(){
+ document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===tab));
+ document.getElementById('v').innerHTML=tab==='today'?todayView():tab==='history'?historyView():tab==='meals'?mealsView():goalsView();
+}
+ 
+// ---- Actions ----
+function go(t){tab=t;render();scrollTo(0,0)}
+function water(n){S.day.water=Math.max(0,S.day.water+n);save();render()}
+function addFood(){
+ const e={n:document.getElementById('fn').value.trim()};
+ ['cal','protein','sodium','potassium'].forEach(k=>e[k]=parseFloat(document.getElementById('f'+k).value)||0);
+ if(!e.cal&&!e.protein&&!e.sodium&&!e.potassium)return;
+ ['cal','protein','sodium','potassium'].forEach(k=>S.day[k]+=e[k]);
+ S.day.log.push(e);
+ if(e.n){
+  const key=[e.n.toLowerCase(),e.cal,e.protein,e.sodium,e.potassium].join('|');
+  let m=S.meals.find(x=>x.key===key);
+  if(!m){m={key,n:e.n,cal:e.cal,protein:e.protein,sodium:e.sodium,potassium:e.potassium,count:0};S.meals.push(m)}
+  m.count++;m.last=Date.now();
+ }
+ save();render();
+}
+function useMeal(i){
+ const m=sortedMeals()[i];if(!m)return;
+ go('today');
+ document.getElementById('fn').value=m.n;
+ ['cal','protein','sodium','potassium'].forEach(k=>document.getElementById('f'+k).value=m[k]||'');
+ document.getElementById('addcard').scrollIntoView({behavior:'smooth',block:'center'});
+}
+function delMeal(i){
+ const m=sortedMeals()[i];if(!m||!confirm('Delete "'+m.n+'" from Recent Meals?'))return;
+ S.meals.splice(i,1);save();render();
+}
+function delEntry(i){
+ const e=S.day.log[i];if(!e)return;
+ ['cal','protein','sodium','potassium'].forEach(k=>S.day[k]=Math.max(0,S.day[k]-e[k]));
+ S.day.log.splice(i,1);save();render();
+}
+function nextDay(){
+ if(!confirm('Save today to History and start a new day?'))return;
+ const d=S.day;
+ S.history.unshift({date:d.date,cal:d.cal,water:d.water,protein:d.protein,sodium:d.sodium,potassium:d.potassium,goals:{...S.goals},score:total(d,S.goals)});
+ S.day=fresh();save();render();
+}
+function setGoal(k,v){const n=parseFloat(v);if(n>0){S.goals[k]=n;save()}else render()}
+function exportData(){
+ const t=JSON.stringify(S);
+ (navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(()=>alert('Backup copied. Paste it into Notes or an email.')).catch(()=>prompt('Copy this backup:',t));
+}
+function importData(){
+ const t=prompt('Paste your backup:');if(!t)return;
+ try{const o=JSON.parse(t);if(!o.goals||!o.day||!o.history)throw 0;S=o;S.meals=S.meals||[];save();render()}catch(e){alert('That backup could not be read.')}
+}
+ 
+render();
+if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
+ 
